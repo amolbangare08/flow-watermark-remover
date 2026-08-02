@@ -148,6 +148,26 @@ test('removeAllFlowWatermarksFromImageData should not clean the same spot twice'
     assert.equal(removals.length, 1, `only one mark exists, got ${removals.length} removals`);
 });
 
+test('a weak match must be rejected rather than stamped into clean pixels', () => {
+    // Regression guard for the reported bug: a build that removed at a fixed anchor
+    // without checking evidence left a diamond-shaped artifact on images whose corner
+    // was clean. Measured correlations were 0.61-0.91 for real marks vs 0.24 and
+    // -0.28 for these, so a faint smudge must not be treated as a watermark.
+    const position = { x: 2616, y: 1400, width: 48, height: 48 };
+    const image = paintWatermark(makeImageData(2752, 1536, 120), position, 0.02);
+    const before = Uint8ClampedArray.from(image.data);
+
+    assert.deepEqual(removeAllFlowWatermarksFromImageData(image), []);
+    assert.deepEqual(image.data, before, 'clean pixels must never be modified on a weak match');
+});
+
+test('a removal that survives the gate should report the evidence it was accepted on', () => {
+    const position = { x: 2616, y: 1400, width: 48, height: 48 };
+    const image = paintWatermark(makeImageData(2752, 1536, 40), position, 0.45);
+    const result = removeFlowWatermarkFromImageData(image);
+    assert.ok(result.spatialCorrelation >= 0.45, `expected a strong match, got ${result.spatialCorrelation}`);
+});
+
 test('removeAllFlowWatermarksFromImageData should return an empty list for a clean image', () => {
     const image = makeImageData(2752, 1536, 40);
     const before = Uint8ClampedArray.from(image.data);

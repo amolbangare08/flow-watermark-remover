@@ -1,6 +1,6 @@
 import { removeWatermark } from '../core/blendModes.js';
 import { getEmbeddedAlphaMap } from '../core/embeddedAlphaMaps.js';
-import { interpolateAlphaMap } from '../core/adaptiveDetector.js';
+import { computeRegionSpatialCorrelation, interpolateAlphaMap } from '../core/adaptiveDetector.js';
 import { detectVideoWatermarkFromFrames } from '../video/videoWatermarkDetector.js';
 
 // Flow's image watermark is DETECTED per image, not read from a fixed anchor table.
@@ -26,6 +26,20 @@ const MARGIN_STEP = 4;
 const MIN_GAIN = 0.3;
 const MAX_GAIN = 2.2;
 const GAIN_STEP = 0.05;
+
+// The detector always returns its best-scoring candidate, so "best" is not the same as
+// "real". Removing on a weak match stamps a visible diamond-shaped artifact into clean
+// pixels, which is worse than leaving the watermark alone. Measured on real samples:
+//
+//   real mark (dark background)  spatialCorr 0.913  gain 0.60  deviation  1.21
+//   real mark (busy background)  spatialCorr 0.611  gain 1.00  deviation  0.33
+//   no mark / our own artifact   spatialCorr 0.237  gain 0.30  deviation 21.18
+//   no mark / our own artifact   spatialCorr -0.283 gain 0.30  deviation 32.16
+//
+// A weak correlation, a gain pinned to the floor of the search, or an interior that
+// still does not match its surroundings each mean "there was nothing here".
+const MIN_SPATIAL_CORRELATION = 0.45;
+const MAX_RESIDUAL_DEVIATION = 10;
 
 export function buildFlowWatermarkCandidates(width, height) {
   const candidates = [];
@@ -146,15 +160,21 @@ export function detectFlowWatermark(imageData) {
 const MAX_REMOVAL_PASSES = 3;
 
 /**
- * Flow's upscaled downloads carry MORE THAN ONE mark.
+ * Removes every watermark that can actually be evidenced, usually exactly one.
  *
- * Confirmed on a real "2K Upscaled" download: the original mark, enlarged by the
- * upscale, sits at 100px @ a 144px margin, and a second freshly-stamped mark sits at
- * 48px @ an 88px margin. Flow's own on-page preview shows only the first, which is why
- * the extra one is easy to miss until it appears in the saved file. Non-upscaled
- * downloads have been seen with just the single small mark.
+ * An earlier version of this file claimed Flow's upscaled downloads carry TWO marks,
+ * based on a saved file showing two diamonds. That was wrong: the second diamond was
+ * this extension's own artifact, stamped by a previous build that removed at a
+ * hardcoded anchor whether or not a mark was there. Measured correlations settle it --
+ * a real mark scores 0.61-0.91 against the template, that second diamond scored 0.24
+ * (and -0.28 on another sample). Flow's on-page preview showing a single watermark
+ * agrees.
  *
- * Each detected position is removed at most once. Re-running the detector over an
+ * The loop is kept because it costs nothing and covers a genuine multi-mark case if
+ * one exists, but every pass must clear the evidence gate in
+ * removeFlowWatermarkFromImageData, so a clean corner is left untouched.
+ *
+ * Each region is also cleaned at most once: re-running the detector over an
  * already-cleaned spot keeps "finding" it and removing again, which visibly
  * over-corrects into a dark diamond -- observed when this loop was unguarded.
  */
@@ -219,9 +239,28 @@ export function removeFlowWatermarkFromImageData(imageData, options = {}) {
     : interpolateAlphaMap(base, 96, detected.logoSize);
   if (!alphaMap || alphaMap.length !== detected.position.width * detected.position.height) return null;
 
-  const alphaGain = Number.isFinite(options.alphaGain)
-    ? options.alphaGain
-    : estimateFlowAlphaGain(imageData, detected.position, alphaMap).alphaGain;
+  // Does this location actually look like the watermark, or is it just the least-bad
+  // candidate on a clean corner? Checked BEFORE touching any pixels.
+  const spatialCorrelation = computeRegionSpatialCorrelation({
+    imageData,
+    alphaMap,
+    region: detected.position
+  });
+
+  const explicitGain = Number.isFinite(options.alphaGain) ? options.alphaGain : null;
+  const estimate = explicitGain === null
+    ? estimateFlowAlphaGain(imageData, detected.position, alphaMap)
+    : { alphaGain: explicitGain, deviation: 0 };
+  const alphaGain = estimate.alphaGain;
+
+  if (explicitGain === null) {
+    const weakMatch = spatialCorrelation < MIN_SPATIAL_CORRELATION;
+    const gainPinnedToFloor = alphaGain <= MIN_GAIN + 1e-9;
+    const stillMismatched = estimate.deviation > MAX_RESIDUAL_DEVIATION;
+    if (weakMatch || gainPinnedToFloor || stillMismatched) {
+      return null;
+    }
+  }
 
   removeWatermark(imageData, alphaMap, detected.position, { alphaGain });
 
@@ -231,6 +270,7 @@ export function removeFlowWatermarkFromImageData(imageData, options = {}) {
     logoSize: detected.logoSize,
     marginRight: detected.marginRight,
     marginBottom: detected.marginBottom,
-    alphaGain
+    alphaGain,
+    spatialCorrelation
   };
 }

@@ -21,11 +21,13 @@ that lands on disk is already watermark-free. No second download, no manual step
   scored with the repo's existing diamond detector, and the removal strength is
   self-calibrated per image, because the mark's opacity also varies (measured ~0.30 and
   ~0.49 on two samples). If nothing is confidently located, the file is left alone.
-- **Upscaled downloads carry two marks.** A real "2K Upscaled" file was found to contain
-  the original mark enlarged by the upscale (100px @ 144px margin) *plus* a second
-  freshly-stamped one (48px @ 88px margin). Flow's on-page preview only shows the first,
-  so the extra one only turns up in the saved file. Removal repeats until no new mark is
-  found, skipping any spot already cleaned.
+- **Every removal must clear an evidence gate.** The detector always returns its
+  best-scoring candidate, so "best" is not "real" -- on a clean corner it still points
+  somewhere. Removing there stamps a diamond-shaped artifact into untouched pixels,
+  which is worse than leaving a watermark alone. A candidate is only removed if it
+  correlates with the template (real marks measured 0.61-0.91, false ones 0.24 and
+  -0.28), its calibrated gain is above the search floor, and the cleaned interior ends
+  up matching its surroundings.
 - **Videos** — routed through the upstream video pipeline, whose existing
   `veo-1080p-inset` candidate (72px @ 144px margins) was verified against a real Flow
   1080p download. Audio is preserved; progress is reported; a low-confidence detection
