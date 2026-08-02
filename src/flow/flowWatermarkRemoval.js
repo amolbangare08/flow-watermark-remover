@@ -143,6 +143,56 @@ export function detectFlowWatermark(imageData) {
   };
 }
 
+const MAX_REMOVAL_PASSES = 3;
+
+/**
+ * Flow's upscaled downloads carry MORE THAN ONE mark.
+ *
+ * Confirmed on a real "2K Upscaled" download: the original mark, enlarged by the
+ * upscale, sits at 100px @ a 144px margin, and a second freshly-stamped mark sits at
+ * 48px @ an 88px margin. Flow's own on-page preview shows only the first, which is why
+ * the extra one is easy to miss until it appears in the saved file. Non-upscaled
+ * downloads have been seen with just the single small mark.
+ *
+ * Each detected position is removed at most once. Re-running the detector over an
+ * already-cleaned spot keeps "finding" it and removing again, which visibly
+ * over-corrects into a dark diamond -- observed when this loop was unguarded.
+ */
+export function removeAllFlowWatermarksFromImageData(imageData, options = {}) {
+    const removals = [];
+    const cleaned = [];
+
+    for (let pass = 0; pass < MAX_REMOVAL_PASSES; pass++) {
+        const result = removeFlowWatermarkFromImageData(imageData, {
+            ...options,
+            cleanedRegions: cleaned
+        });
+        if (!result) break;
+        cleaned.push(result.position);
+        removals.push(result);
+    }
+
+    return removals;
+}
+
+/**
+ * True when a fresh detection lands on somewhere already cleaned. Compared by
+ * overlap rather than exact coordinates: after a mark is removed the detector often
+ * re-fires on the same spot at a slightly different size (48px then 44px was observed
+ * on a real sample), and removing there a second time visibly over-corrects.
+ */
+function overlapsCleanedRegion(position, cleanedRegions) {
+    if (!Array.isArray(cleanedRegions)) return false;
+    const cx = position.x + position.width / 2;
+    const cy = position.y + position.height / 2;
+    return cleanedRegions.some((region) => {
+        const rcx = region.x + region.width / 2;
+        const rcy = region.y + region.height / 2;
+        const reach = Math.max(region.width, position.width) * 0.75;
+        return Math.abs(cx - rcx) < reach && Math.abs(cy - rcy) < reach;
+    });
+}
+
 /**
  * @returns {{applied: true, position, logoSize, alphaGain, marginRight, marginBottom}|null}
  *          null when no watermark is confidently located -- the caller should then
@@ -153,6 +203,11 @@ export function removeFlowWatermarkFromImageData(imageData, options = {}) {
 
   const detected = detectFlowWatermark(imageData);
   if (!detected) return null;
+
+  // Never clean the same spot twice -- see removeAllFlowWatermarksFromImageData.
+  if (overlapsCleanedRegion(detected.position, options.cleanedRegions)) {
+    return null;
+  }
 
   // The plain interpolated Gemini map is deliberately used rather than the video
   // variant: the video template peaks at ~0.385 alpha while Flow's still-image mark

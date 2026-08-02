@@ -5,6 +5,7 @@ import {
     buildFlowWatermarkCandidates,
     detectFlowWatermark,
     estimateFlowAlphaGain,
+    removeAllFlowWatermarksFromImageData,
     removeFlowWatermarkFromImageData
 } from '../../src/flow/flowWatermarkRemoval.js';
 import { getEmbeddedAlphaMap } from '../../src/core/embeddedAlphaMaps.js';
@@ -120,6 +121,38 @@ test('removeFlowWatermarkFromImageData should honour an explicit alphaGain overr
     const image = paintWatermark(makeImageData(2752, 1536, 120), position, 0.5);
     const result = removeFlowWatermarkFromImageData(image, { alphaGain: 0.42 });
     assert.equal(result.alphaGain, 0.42);
+});
+
+test('removeAllFlowWatermarksFromImageData should clear BOTH marks on an upscaled-style image', () => {
+    // Mirrors a real "2K Upscaled" download: the enlarged original mark plus a second
+    // freshly-stamped one. Flow's on-page preview only ever shows the first.
+    const big = { x: 2508, y: 1292, width: 100, height: 100 };
+    const small = { x: 2616, y: 1400, width: 48, height: 48 };
+    let image = makeImageData(2752, 1536, 120);
+    image = paintWatermark(image, big, 0.5);
+    image = paintWatermark(image, small, 0.5);
+
+    const removals = removeAllFlowWatermarksFromImageData(image);
+    assert.equal(removals.length, 2, 'both marks must be removed');
+    const sizes = removals.map((r) => r.logoSize).sort((a, b) => a - b);
+    assert.ok(sizes[0] <= 52 && sizes[1] >= 96, `unexpected sizes ${sizes}`);
+});
+
+test('removeAllFlowWatermarksFromImageData should not clean the same spot twice', () => {
+    // Guard against the observed failure where the detector re-fires on an
+    // already-cleaned mark at a slightly different size and over-corrects it dark.
+    const position = { x: 2616, y: 1400, width: 48, height: 48 };
+    const image = paintWatermark(makeImageData(2752, 1536, 120), position, 0.45);
+
+    const removals = removeAllFlowWatermarksFromImageData(image);
+    assert.equal(removals.length, 1, `only one mark exists, got ${removals.length} removals`);
+});
+
+test('removeAllFlowWatermarksFromImageData should return an empty list for a clean image', () => {
+    const image = makeImageData(2752, 1536, 40);
+    const before = Uint8ClampedArray.from(image.data);
+    assert.deepEqual(removeAllFlowWatermarksFromImageData(image), []);
+    assert.deepEqual(image.data, before);
 });
 
 test('Flow detection must NOT alter the shared Gemini catalog for the same dimension', () => {

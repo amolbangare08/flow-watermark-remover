@@ -9,7 +9,7 @@ import { removeWatermarkFromImage } from '../sdk/browser.js';
 // HTMLCanvasElement (toBlob) -- this repo's own helper handles both.
 import { canvasToBlob } from '../core/canvasBlob.js';
 import { createFlowProgressOverlay, waitForNextPaint } from '../flow/flowProgressOverlay.js';
-import { removeFlowWatermarkFromImageData } from '../flow/flowWatermarkRemoval.js';
+import { removeAllFlowWatermarksFromImageData } from '../flow/flowWatermarkRemoval.js';
 import { removeGeminiVideoWatermark } from '../video/videoExport.js';
 
 // Watermark removal only rewrites a ~54px square, but saving the result re-encodes
@@ -230,8 +230,9 @@ async function tryFlowAnchorRemoval(image, blob) {
   ctx.drawImage(image, 0, 0);
 
   const imageData = ctx.getImageData(0, 0, width, height);
-  const result = removeFlowWatermarkFromImageData(imageData);
-  if (!result) {
+  // Upscaled Flow downloads carry more than one mark, so remove every one found.
+  const removals = removeAllFlowWatermarksFromImageData(imageData);
+  if (removals.length === 0) {
     console.log(`${LOG_PREFIX} No Flow watermark confidently located in ${width}x${height} — falling back to the Gemini engine.`);
     return null;
   }
@@ -239,9 +240,9 @@ async function tryFlowAnchorRemoval(image, blob) {
   ctx.putImageData(imageData, 0, 0);
   const processed = await encodeCanvas(canvas, blob.type);
   console.log(
-    `${LOG_PREFIX} Flow removal: ${width}x${height}`
-    + ` mark ${result.logoSize}px @${result.marginRight} at (${result.position.x},${result.position.y})`
-    + ` gain=${result.alphaGain.toFixed(2)} (${blob.size} -> ${processed.size} bytes)`
+    `${LOG_PREFIX} Flow removal: ${width}x${height}, ${removals.length} mark(s) — `
+    + removals.map((r) => `${r.logoSize}px @${r.marginRight} at (${r.position.x},${r.position.y}) gain=${r.alphaGain.toFixed(2)}`).join('; ')
+    + ` (${blob.size} -> ${processed.size} bytes)`
   );
   progressOverlay.finish('Watermark removed — downloading');
   return processed;
