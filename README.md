@@ -14,11 +14,13 @@ videos automatically, at the moment you download them.
 Click Flow's own **Download** (including "2K Upscaled" / "1080p Upscaled") and the file
 that lands on disk is already watermark-free. No second download, no manual step.
 
-- **Images** — Flow anchors its watermark differently from Gemini, so it gets its own
-  measured anchor table (`src/flow/flowWatermarkAnchors.js`) and a direct removal path
-  (`src/flow/flowWatermarkRemoval.js`). Confirmed geometry for `2752x1536`: a 54px mark
-  at an 86px margin, alpha gain 0.60. Unconfirmed dimensions fall back to the upstream
-  engine rather than guessing.
+- **Images** — Flow's mark is **detected per image** (`src/flow/flowWatermarkRemoval.js`),
+  not read from a fixed table. It has to be: two real downloads at the *same*
+  2752x1536 dimensions carried different marks (48px @ 88px margin on one, 92px @ 148px
+  on the other), so any hardcoded anchor is wrong for some images. A candidate grid is
+  scored with the repo's existing diamond detector, and the removal strength is
+  self-calibrated per image, because the mark's opacity also varies (measured ~0.30 and
+  ~0.49 on two samples). If nothing is confidently located, the file is left alone.
 - **Videos** — routed through the upstream video pipeline, whose existing
   `veo-1080p-inset` candidate (72px @ 144px margins) was verified against a real Flow
   1080p download. Audio is preserved; progress is reported; a low-confidence detection
@@ -42,10 +44,15 @@ whether the browser picked up your latest build.
 
 ### Known limitations
 
-- Only the `2752x1536` image dimension has confirmed geometry; other Flow image sizes
-  fall back to the upstream Gemini engine, which may not match.
-- A faint residual can remain on images: the mark is removed using Gemini's alpha
-  profile scaled to Flow's size, not a Flow-specific alpha map.
+- **A visible ghost remains where the watermark covered detailed texture.** Flow's mark
+  is roughly 30-50% opaque, so it destroys the detail underneath. Reverse-alpha restores
+  the brightness but cannot recreate lost texture — on a smooth or dark background the
+  result looks clean, on busy texture (grass, foliage) a smoothed patch stays visible.
+  Fixing that properly needs inpainting, not alpha inversion.
+- Detection is tuned for the bottom-right diamond. A Flow layout outside the searched
+  size/margin range would not be found (the file is then left untouched, not damaged).
+- Removal uses Gemini's alpha profile scaled to the detected size, not a Flow-specific
+  alpha map, which contributes to the residual above.
 - Removal happens on the page's main thread, so large files briefly block Flow's UI.
 - Saving re-encodes the whole image (JPEG q=0.98, ~52.8 dB PSNR against the decoded
   original — visually indistinguishable, but not bit-identical).

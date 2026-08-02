@@ -130,8 +130,8 @@ async function processFlowUpscaledAssetBlob(blob, { mediaKind }) {
 
     // Flow anchors its watermark differently from Gemini, and the shared engine
     // mis-ranks candidates on Flow images (it picked a near-no-op false positive
-    // over the genuinely correct removal). When the dimensions match a confirmed
-    // Flow anchor, apply that directly; otherwise fall back to the normal engine.
+    // over the genuinely correct removal). Detect Flow's own mark first; only fall
+    // back to the Gemini engine when nothing is confidently located.
     const flowResult = await tryFlowAnchorRemoval(image, blob);
     if (flowResult) return flowResult;
 
@@ -218,7 +218,7 @@ async function processFlowVideoBlob(blob) {
   }
 }
 
-/** @returns {Promise<Blob|null>} null when this image is not a known Flow anchor */
+/** @returns {Promise<Blob|null>} null when no Flow watermark is confidently located */
 async function tryFlowAnchorRemoval(image, blob) {
   const width = image.naturalWidth;
   const height = image.naturalHeight;
@@ -232,16 +232,16 @@ async function tryFlowAnchorRemoval(image, blob) {
   const imageData = ctx.getImageData(0, 0, width, height);
   const result = removeFlowWatermarkFromImageData(imageData);
   if (!result) {
-    console.log(`${LOG_PREFIX} No confirmed Flow anchor for ${width}x${height} — falling back to the Gemini engine.`);
+    console.log(`${LOG_PREFIX} No Flow watermark confidently located in ${width}x${height} — falling back to the Gemini engine.`);
     return null;
   }
 
   ctx.putImageData(imageData, 0, 0);
   const processed = await encodeCanvas(canvas, blob.type);
   console.log(
-    `${LOG_PREFIX} Flow anchor removal: ${width}x${height}`
-    + ` mark ${result.logoSize}px at (${result.position.x},${result.position.y})`
-    + ` gain=${result.alphaGain} (${blob.size} -> ${processed.size} bytes)`
+    `${LOG_PREFIX} Flow removal: ${width}x${height}`
+    + ` mark ${result.logoSize}px @${result.marginRight} at (${result.position.x},${result.position.y})`
+    + ` gain=${result.alphaGain.toFixed(2)} (${blob.size} -> ${processed.size} bytes)`
   );
   progressOverlay.finish('Watermark removed — downloading');
   return processed;
