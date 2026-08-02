@@ -23,23 +23,24 @@ const MIN_MARGIN = 60;
 const MAX_MARGIN = 200;
 const MARGIN_STEP = 4;
 
-const MIN_GAIN = 0.3;
-const MAX_GAIN = 2.2;
+const MIN_GAIN = 0.1;
+const MAX_GAIN = 2.5;
 const GAIN_STEP = 0.05;
 
 // The detector always returns its best-scoring candidate, so "best" is not the same as
-// "real". Removing on a weak match stamps a visible diamond-shaped artifact into clean
-// pixels, which is worse than leaving the watermark alone. Measured on real samples:
+// "real". Removing on a weak match stamps a diamond-shaped artifact into clean pixels,
+// which is worse than leaving a watermark alone. Correlation against the template,
+// measured on UNPROCESSED downloads, separates the two:
 //
-//   real mark (dark background)  spatialCorr 0.913  gain 0.60  deviation  1.21
-//   real mark (busy background)  spatialCorr 0.611  gain 1.00  deviation  0.33
-//   no mark / our own artifact   spatialCorr 0.237  gain 0.30  deviation 21.18
-//   no mark / our own artifact   spatialCorr -0.283 gain 0.30  deviation 32.16
+//   real large mark, busy background   0.611
+//   real small mark, busy background   0.559
+//   real mark, dark background         0.913
+//   already-removed mark / no mark     0.237, -0.283
 //
-// A weak correlation, a gain pinned to the floor of the search, or an interior that
-// still does not match its surroundings each mean "there was nothing here".
+// 0.45 sits in the gap. Note the two real marks on a busy background score lowest --
+// an earlier threshold plus extra heuristics rejected the 0.559 one as unreal, which
+// is exactly the failure this constant has to avoid.
 const MIN_SPATIAL_CORRELATION = 0.45;
-const MAX_RESIDUAL_DEVIATION = 10;
 
 export function buildFlowWatermarkCandidates(width, height) {
   const candidates = [];
@@ -113,20 +114,39 @@ function sampleInteriorLuminance(data, width, position) {
 
 /**
  * Flow's mark is not a fixed opacity: measured core alpha was ~0.30 on one sample and
- * ~0.49 on another, so a hardcoded gain over- or under-removes depending on the
- * image. This picks the strength whose result best matches the surrounding pixels.
+ * ~0.49 on another, so a hardcoded gain over- or under-removes depending on the image.
+ *
+ * The strength is chosen by how much diamond-shaped signal is LEFT BEHIND, not by
+ * comparing the mark's interior against surrounding pixels. That earlier approach
+ * needed the ring around the mark to stand in for whatever the mark covers, which on
+ * busy backgrounds it does not -- it pinned a genuine mark's gain to the bottom of the
+ * search and got it rejected as unreal.
+ *
+ * Correlation against the template is signed, which makes it a good target: it stays
+ * positive while the mark is under-removed, crosses zero when it is gone, and goes
+ * negative once removal overshoots into a dark diamond. Minimising its magnitude finds
+ * that crossing without ever needing to know the true background.
  */
 export function estimateFlowAlphaGain(imageData, position, alphaMap) {
   const { data, width, height } = imageData;
-  const reference = sampleSurroundingLuminance(imageData, position);
 
-  let best = { alphaGain: 1, deviation: Number.POSITIVE_INFINITY };
+  let best = { alphaGain: 1, residualCorrelation: Number.POSITIVE_INFINITY, deviation: Number.POSITIVE_INFINITY };
   for (let gain = MIN_GAIN; gain <= MAX_GAIN + 1e-9; gain += GAIN_STEP) {
     const probe = new Uint8ClampedArray(data);
     removeWatermark({ data: probe, width, height }, alphaMap, position, { alphaGain: gain });
-    const deviation = Math.abs(sampleInteriorLuminance(probe, width, position) - reference);
-    if (deviation < best.deviation) {
-      best = { alphaGain: gain, deviation };
+    const residual = Math.abs(computeRegionSpatialCorrelation({
+      imageData: { data: probe, width, height },
+      alphaMap,
+      region: position
+    }));
+    if (residual < best.residualCorrelation) {
+      best = {
+        alphaGain: gain,
+        residualCorrelation: residual,
+        // Kept for reporting only; no longer used to accept or reject a removal.
+        deviation: Math.abs(sampleInteriorLuminance(probe, width, position)
+          - sampleSurroundingLuminance(imageData, position))
+      };
     }
   }
   return best;
@@ -160,23 +180,20 @@ export function detectFlowWatermark(imageData) {
 const MAX_REMOVAL_PASSES = 3;
 
 /**
- * Removes every watermark that can actually be evidenced, usually exactly one.
+ * Removes every watermark that can be evidenced. Flow's 2K downloads carry TWO.
  *
- * An earlier version of this file claimed Flow's upscaled downloads carry TWO marks,
- * based on a saved file showing two diamonds. That was wrong: the second diamond was
- * this extension's own artifact, stamped by a previous build that removed at a
- * hardcoded anchor whether or not a mark was there. Measured correlations settle it --
- * a real mark scores 0.61-0.91 against the template, that second diamond scored 0.24
- * (and -0.28 on another sample). Flow's on-page preview showing a single watermark
- * agrees.
+ * Confirmed on an unprocessed download: a large mark at 100px @ a 144px margin and a
+ * small one at 48px @ an 88px margin, both plainly visible and both correlating with
+ * the template (0.611 and 0.559).
  *
- * The loop is kept because it costs nothing and covers a genuine multi-mark case if
- * one exists, but every pass must clear the evidence gate in
- * removeFlowWatermarkFromImageData, so a clean corner is left untouched.
+ * This was briefly "corrected" to a single-mark model, wrongly -- that conclusion came
+ * from measuring an ALREADY-PROCESSED file, where the large mark had been removed and
+ * a previous build's artifact sat near the small one, so the numbers looked like one
+ * real mark plus one false positive. Always confirm mark counts against a download
+ * taken with the extension disabled.
  *
- * Each region is also cleaned at most once: re-running the detector over an
- * already-cleaned spot keeps "finding" it and removing again, which visibly
- * over-corrects into a dark diamond -- observed when this loop was unguarded.
+ * Each region is cleaned at most once: re-running the detector over an already-cleaned
+ * spot keeps "finding" it and removing again, which over-corrects into a dark diamond.
  */
 export function removeAllFlowWatermarksFromImageData(imageData, options = {}) {
     const removals = [];
@@ -253,13 +270,15 @@ export function removeFlowWatermarkFromImageData(imageData, options = {}) {
     : { alphaGain: explicitGain, deviation: 0 };
   const alphaGain = estimate.alphaGain;
 
-  if (explicitGain === null) {
-    const weakMatch = spatialCorrelation < MIN_SPATIAL_CORRELATION;
-    const gainPinnedToFloor = alphaGain <= MIN_GAIN + 1e-9;
-    const stillMismatched = estimate.deviation > MAX_RESIDUAL_DEVIATION;
-    if (weakMatch || gainPinnedToFloor || stillMismatched) {
-      return null;
-    }
+  // Acceptance rests on the evidence measured BEFORE touching anything: does this
+  // region actually correlate with the watermark template?
+  //
+  // Deliberately the only test. Earlier versions also rejected a gain that landed at
+  // the bottom of the search, or an interior that still differed from its
+  // surroundings -- both of which threw away a genuine mark on a busy background,
+  // where those signals say more about the backdrop than about the watermark.
+  if (explicitGain === null && spatialCorrelation < MIN_SPATIAL_CORRELATION) {
+    return null;
   }
 
   removeWatermark(imageData, alphaMap, detected.position, { alphaGain });

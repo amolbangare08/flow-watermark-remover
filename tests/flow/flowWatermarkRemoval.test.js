@@ -148,17 +148,26 @@ test('removeAllFlowWatermarksFromImageData should not clean the same spot twice'
     assert.equal(removals.length, 1, `only one mark exists, got ${removals.length} removals`);
 });
 
-test('a weak match must be rejected rather than stamped into clean pixels', () => {
+test('textured pixels with no watermark must be left completely alone', () => {
     // Regression guard for the reported bug: a build that removed at a fixed anchor
-    // without checking evidence left a diamond-shaped artifact on images whose corner
-    // was clean. Measured correlations were 0.61-0.91 for real marks vs 0.24 and
-    // -0.28 for these, so a faint smudge must not be treated as a watermark.
-    const position = { x: 2616, y: 1400, width: 48, height: 48 };
-    const image = paintWatermark(makeImageData(2752, 1536, 120), position, 0.02);
+    // without checking evidence stamped a diamond-shaped artifact into clean corners.
+    // Real marks correlate 0.56-0.91 against the template; a corner carrying only
+    // detail scored 0.24 and -0.28, so it must fall below the gate.
+    //
+    // Deliberately textured rather than flat: correlation is amplitude-invariant, so
+    // the interesting question is whether *detail* can masquerade as a watermark, not
+    // whether a faint one can (a faint real mark should still be removed).
+    const image = makeImageData(2752, 1536, 120);
+    let seed = 12345;
+    for (let i = 0; i < image.data.length; i += 4) {
+        seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+        const n = 120 + ((seed >> 16) % 60) - 30;
+        image.data[i] = n; image.data[i + 1] = n; image.data[i + 2] = n;
+    }
     const before = Uint8ClampedArray.from(image.data);
 
     assert.deepEqual(removeAllFlowWatermarksFromImageData(image), []);
-    assert.deepEqual(image.data, before, 'clean pixels must never be modified on a weak match');
+    assert.deepEqual(image.data, before, 'clean pixels must never be modified');
 });
 
 test('a removal that survives the gate should report the evidence it was accepted on', () => {
